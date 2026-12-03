@@ -1,4 +1,4 @@
-/* PIXEL RADAR theme:black, white, one purple;purple 3/4, green (#14f195) last 1/4. */
+/* PIXEL RADAR: black, white, purple, green tail */
 :root{
   --bg:#0d0d10;--panel:#15151a;--panel2:#1c1c22;--ink:#f4f4f1;--muted:#a7a7b0;
   --line:#33333c;--line2:#4a4a55;--purple:#8b5cf6;--purple2:#c4b0ff;--deep:#241a45;
@@ -36,8 +36,6 @@ button.on{background:var(--grad);border-color:var(--purple);color:#fff}
 .fact span{display:block;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.08em}
 .fact b{font-size:18px;line-height:1.15}
 .fact .viz-note{display:block;color:var(--muted);font-size:10.5px;text-transform:none;letter-spacing:0;line-height:1.35}
-.strip,.fact .strip{display:flex;height:10px;gap:2px}
-.strip i{display:block;height:100%} .strip .w{background:var(--ink)} .strip .p{background:var(--purple)}
 .errs{display:grid;gap:4px}
 .erow{display:grid;grid-template-columns:58px 1fr 42px;gap:8px;align-items:center}
 .erow span{font-size:10px} .erow .num{font-size:11px;color:var(--ink)}
@@ -64,7 +62,7 @@ tbody tr.sel{background:var(--deep)}
 .badge{display:inline-block;border:2px solid var(--line2);padding:1px 6px;font-size:10px;text-transform:uppercase;letter-spacing:.06em}
 .badge.w{border-color:var(--purple);color:var(--purple2)} .badge.rh{color:#fff;border-color:#fff}
 .seg{display:inline-flex;gap:2px;vertical-align:middle;margin-right:7px}
-.seg i{width:7px;height:12px;background:var(--line)} .seg i.f{background:var(--purple)} .seg i.fw{background:var(--ink)}
+.seg i{width:7px;height:12px;background:var(--line)} .seg i.f{background:var(--purple)}
 .bar{width:110px;height:10px;background:repeating-linear-gradient(90deg,var(--line) 0 9px,transparent 9px 11px);display:inline-block;vertical-align:middle;margin-right:8px}
 .bar i{display:block;height:100%;background-image:repeating-linear-gradient(90deg,transparent 0 9px,rgba(10,10,13,.5) 9px 11px),var(--grad);background-size:auto,110px 100%;background-repeat:repeat,no-repeat}
 .bar.block{display:block;width:auto;margin-right:0}
@@ -107,13 +105,10 @@ dialog.detail p{font-family:var(--sans);font-size:13px;line-height:1.6}
 .cert .cfields{flex:1;min-width:0}
 .floorwrap{margin-top:5px;min-width:104px}
 .floorwrap .sub{display:block;margin-top:3px}
-@media(max-width:900px){.lfacts{grid-template-columns:1fr}.cert{flex-direction:column}}
-.peergrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:10px;padding:12px}
-.peer{border:2px solid var(--line);padding:10px;background:var(--panel2)}
-.peer b{display:block}.peer span{display:block;color:var(--muted);font-size:12px}
+@media(max-width:900px){.lfacts{grid-template-columns:1fr}.cert{flex-direction:column}.lede{grid-template-columns:1fr}.shell{padding:12px}h1{font-size:18px}}
 .pad{padding:12px}
 .panel>p.sub{font-family:var(--sans);font-size:12.5px;line-height:1.6}
 .model table{font-size:12px}
 dialog.detail .eq b{white-space:nowrap}
 .foot{color:var(--muted);font-size:11px;margin-top:14px;text-transform:uppercase;letter-spacing:.05em;font-family:var(--sans)}
-@media(max-width:900px){.lede{grid-template-columns:1fr}.shell{padding:12px}h1{font-size:18px}}
+

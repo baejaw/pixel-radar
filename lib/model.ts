@@ -48,9 +48,14 @@
 // Every published parameter is rounded (coefficients and offsets to 6 places,
 // multiples to 4) BEFORE it prices anything, and the board is priced from the
 // rounded parameters, so the dashboard recomputes board.json's exact implied
-// value from the figures data.js carries: implied = round(exp(fit_log)).
+// value from the figures data.js carries: gross = round(exp(fit_log)) is the
+// fitted value IF the protocol launches, and the board's implied_value_usd
+// is the EXPECTED value, round(gross x odds/100) - the same semantics the
+// leading boards state. Ranks sort by that expected value; the gross figure
+// rides in every row (model.gross_value_usd, data.js implied_value_usd) and
+// is what the Accuracy Ledger grades and the farm plans spend against.
 //
-// Two reader scores ride on top of the valuation, never inside it:
+// Two reader scores ride on top of the gross valuation:
 //   launch odds 0-100: a ridge logistic propensity fitted on the snapshot
 //     itself - launched protocols (a token is recorded) against the board
 //     pool - on log age, category, clipped 7-day growth and chain count,
@@ -59,11 +64,10 @@
 //     saw, is barely better than chance; the fitted propensity is not).
 //     A secondary cohort figure estimates the next 12 months from the age
 //     curve of dated records, under a stated stationarity assumption.
-//     Odds say how launch-like a record looks; they never move the implied
-//     value or the rank.
-//   opportunity = implied x odds/100 x confidence/100, an expected-value index
-//     a reader can sort by in the dashboard. The board's rank stays the
-//     implied value's order, as the bounty requires.
+//     Odds say how launch-like a record looks; multiplied into the gross
+//     value they give the board's expected value and its rank order.
+//   opportunity = expected value x confidence/100, an index a reader can
+//     sort by in the dashboard.
 //   confidence 0-100: category peer depth in the fit, the category's residual
 //     spread under the fit, a known age, and a reported 7-day change - capped
 //     for categories the model prices badly when it has never seen them
@@ -125,6 +129,7 @@ export interface BoardRow {
   implied_value_usd: number;
   model: {
     fit_log: number;
+    gross_value_usd: number;
     fitted_multiple: number;
     peer_multiple: number;
     global_multiple: number;
@@ -163,6 +168,7 @@ export interface RadarRow {
   listed_at: string | null;
   age_days: number | null;
   implied_value_usd: number;
+  ev_usd: number;
   fit_log: number;
   peer_log: number;
   growth_part: number;
@@ -291,6 +297,8 @@ export interface OddsEval {
   v4_method: { brier: number; auc: number };
 }
 
+export interface OddsAblationRow { name: string; brier: number; delta: number; }
+
 export interface BandInfo {
   f50: [number, number];
   f80: [number, number];
@@ -335,12 +343,14 @@ export interface RadarData {
   excluded_cex: number;
   excluded_passthrough: number;
   total_implied_usd: number;
+  total_ev_usd: number;
   median_implied_usd: number;
   fit: FitParams;
   validation: Validation;
   validation_schemes: ValidationScheme[];
   gating: GatingRow[];
   odds_eval: OddsEval;
+  odds_ablation: OddsAblationRow[];
   bands: BandInfo;
   bootstrap: BootstrapInfo;
   loco: LocoInfo;
@@ -916,8 +926,11 @@ export function bootstrapBoard(snapshot: Snapshot, pool: SnapshotProtocol[]): { 
   const rankLists = new Map<string, number[]>(pool.map((p) => [p.slug, []]));
   const betas: number[][] = [];
   const catSes = new Map<string, number[]>();
+  // Ranks are the board's ranks: expected value (gross x fitted odds), the
+  // odds held at their full-data fit while the value model is resampled.
+  const oddsFixed = propensityOdds(snapshot).oddsBySlug;
   const ranksOf = (predict: (p: SnapshotProtocol) => number): Map<string, number> => {
-    const priced = pool.map((p) => ({ slug: p.slug, v: Math.exp(predict(p)) }));
+    const priced = pool.map((p) => ({ slug: p.slug, v: Math.exp(predict(p)) * ((oddsFixed.get(p.slug) ?? 0) / 100) }));
     priced.sort((a, b) => b.v - a.v || (a.slug < b.slug ? -1 : 1));
     const m = new Map<string, number>();
     priced.forEach((r, i) => m.set(r.slug, i + 1));
@@ -1143,6 +1156,64 @@ export function propensityOdds(snapshot: Snapshot): { oddsBySlug: Map<string, nu
   const out = { oddsBySlug, fwdBySlug, eval_ };
   propCache.set(snapshot, out);
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Odds ablation: the propensity refit with one feature group dropped at a
+// time, same dataset, same FNV folds, same penalties - so the cost of each
+// group is measured, not asserted. Age is the pair (log age, missing flag);
+// category is the whole one-hot block. Computed at build time.
+// ---------------------------------------------------------------------------
+
+function ablationBrier(rows: PropRow[], asOf: string, drop: 'none' | 'age' | 'category' | 'growth' | 'chains'): number {
+  const y = rows.map((r) => r.y);
+  const oof = new Array<number>(rows.length).fill(0);
+  for (let fold = 0; fold < 2; fold++) {
+    const train = rows.filter((r) => r.fold !== fold);
+    const ages = train.map((r) => ageDays(asOf, r.p.listed_at)).filter((a): a is number => a !== null);
+    const medAge = median(ages);
+    const rawOf = (p: SnapshotProtocol): number[] => {
+      const age = ageDays(asOf, p.listed_at);
+      return [Math.log1p(age ?? medAge), growthLinear(p), p.chains.length, age === null ? 1 : 0];
+    };
+    const raws = train.map((r) => rawOf(r.p));
+    const keep = [0, 1, 2, 3].filter((i) => !(drop === 'age' && (i === 0 || i === 3)) && !(drop === 'growth' && i === 1) && !(drop === 'chains' && i === 2));
+    const mean = keep.map((i) => raws.reduce((s, v) => s + v[i]!, 0) / raws.length);
+    const sd = keep.map((i, k) => {
+      const d = Math.sqrt(raws.reduce((s, x) => s + (x[i]! - mean[k]!) ** 2, 0) / raws.length);
+      return d > 0 ? d : 1;
+    });
+    const cats = drop === 'category' ? [] : [...new Set(train.map((r) => r.p.category ?? 'Other'))].sort();
+    const design = (p: SnapshotProtocol): number[] => {
+      const raw = rawOf(p);
+      const x = [1, ...keep.map((i, k) => (raw[i]! - mean[k]!) / sd[k]!)];
+      for (const c of cats) x.push((p.category ?? 'Other') === c ? 1 : 0);
+      return x;
+    };
+    const lam = [0, ...keep.map(() => 1), ...cats.map(() => 3)];
+    const beta = fitLogistic(train.map((r) => design(r.p)), train.map((r) => r.y), lam);
+    rows.forEach((r, i) => {
+      if (r.fold === fold) oof[i] = sigmoid(design(r.p).reduce((s, v, j) => s + v * beta[j]!, 0));
+    });
+  }
+  return brierOf(y, oof);
+}
+
+export function oddsAblation(snapshot: Snapshot): OddsAblationRow[] {
+  const rows = propDataset(snapshot);
+  const asOf = snapshot.as_of;
+  const full = ablationBrier(rows, asOf, 'none');
+  const defs: [string, 'none' | 'age' | 'category' | 'growth' | 'chains'][] = [
+    ['Full propensity (shipped)', 'none'],
+    ['- age (log age + no-date flag)', 'age'],
+    ['- category offsets', 'category'],
+    ['- 7-day growth', 'growth'],
+    ['- chain count', 'chains'],
+  ];
+  return defs.map(([name, drop]) => {
+    const b = drop === 'none' ? full : ablationBrier(rows, asOf, drop);
+    return { name, brier: round4(b), delta: round4(b - full) };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1514,6 +1585,7 @@ interface Scored {
   peerLog: number;
   growthPart: number;
   implied: number;
+  ev: number;
   fittedMultiple: number;
   peerMultiple: number;
   peerCount: number;
@@ -1555,6 +1627,9 @@ function scoreAll(snapshot: Snapshot): { scored: Scored[]; fit: FitParams; valid
     const weakCat = weakCats.has(p.category ?? 'Other');
     const spread = spreads.get(p.category ?? 'Other') ?? globalSpread;
     const confidence = weakCat ? Math.min(confidenceFor(peerCount, spread, age, p.change_7d), 40) : confidenceFor(peerCount, spread, age, p.change_7d);
+    // The board's implied value: expected value = gross (if it launches)
+    // x fitted odds, floored at $1 so every ranked row carries a value.
+    const ev = Math.max(1, Math.round(implied * (odds / 100)));
     const opportunity = Math.round(implied * (odds / 100) * (confidence / 100));
     const capital = capitalFor(p);
     const growthPct = clamp(finite(p.change_7d, 0), BASELINE.growth_floor, BASELINE.growth_cap);
@@ -1566,12 +1641,12 @@ function scoreAll(snapshot: Snapshot): { scored: Scored[]; fit: FitParams; valid
     if (risk === 'Lower' && growthPct <= -20) risk = 'Medium';
     else if (risk === 'Medium' && growthPct <= -30) risk = 'High';
     return {
-      p, age, fitLog, peerLog, growthPart: growthPart(p), implied,
+      p, age, fitLog, peerLog, growthPart: growthPart(p), implied, ev,
       fittedMultiple: round4(Math.exp(fitLog) / p.tvl_usd), peerMultiple, peerCount,
       odds, fwdPct, baseRatePct, opportunity, passThrough, confidence, farmScore, risk, capital, weakCat,
     };
   });
-  scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  scored.sort((a, b) => b.ev - a.ev || b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return { scored, fit: params, validation, peers, pool };
 }
 
@@ -1656,7 +1731,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         cap_tvl: round3(c.mcap_usd! / c.tvl_usd), cap_model: round2(c.mcap_usd! / Math.exp(fullModel.predict(c))),
       }));
   };
-  const impliedSorted = board.map((r) => r.implied_value_usd).sort((a, b) => a - b);
+  const impliedSorted = scored.map((s) => s.implied).sort((a, b) => a - b);
   const radar: RadarData = {
     as_of: snapshot.as_of, source: snapshot.source, floor_usd: snapshot.floor_usd,
     model_version: MODEL_VERSION, global_multiple: round4(peers.global),
@@ -1666,11 +1741,13 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     live_size: live.length,
     excluded_cex: snapshot.protocols.filter((p) => isPreToken(p) && p.category === 'CEX').length,
     excluded_passthrough: snapshot.protocols.filter((p) => isPreToken(p) && p.category !== 'CEX' && !VERSIONED.test(p.name) && PASS_CATEGORIES.has(p.category ?? '')).length,
-    total_implied_usd: board.reduce((sum, r) => sum + r.implied_value_usd, 0),
+    total_implied_usd: scored.reduce((sum, s) => sum + s.implied, 0),
+    total_ev_usd: board.reduce((sum, r) => sum + r.implied_value_usd, 0),
     median_implied_usd: impliedSorted.length ? impliedSorted[Math.floor(impliedSorted.length / 2)]! : 0,
     fit, validation, validation_schemes: validationSchemes(snapshot),
     gating: gatingTable(snapshot),
     odds_eval: propensityOdds(snapshot).eval_,
+    odds_ablation: oddsAblation(snapshot),
     bands, bootstrap: boot.info, loco: locoAnalysis(snapshot),
     accounting: accountingGroups(snapshot),
     farm_exit_pct: exitPct,
@@ -1683,7 +1760,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       return {
         rank: i + 1, slug: s.p.slug, name: s.p.name, category: s.p.category, chains: s.p.chains,
         tvl_usd: s.p.tvl_usd, change_7d: s.p.change_7d, mcap_usd: s.p.mcap_usd, listed_at: s.p.listed_at,
-        age_days: s.age, implied_value_usd: s.implied, fit_log: s.fitLog, peer_log: s.peerLog,
+        age_days: s.age, implied_value_usd: s.implied, ev_usd: s.ev, fit_log: s.fitLog, peer_log: s.peerLog,
         growth_part: s.growthPart, fitted_multiple: s.fittedMultiple, peer_multiple: round4(s.peerMultiple),
         peer_count: s.peerCount, odds: s.odds, fwd_pct: s.fwdPct, base_rate_pct: s.baseRatePct, opportunity_usd: s.opportunity,
         pass_through: s.passThrough, confidence: s.confidence, farm_score: s.farmScore, risk: s.risk,
@@ -1713,9 +1790,9 @@ function buildBoardFromScored(snapshot: Snapshot, scored: Scored[], peers: PeerT
     slug: s.p.slug, name: s.p.name, category: s.p.category, chains: s.p.chains,
     tvl_usd: s.p.tvl_usd, change_7d: s.p.change_7d, mcap_usd: s.p.mcap_usd,
     listed_at: s.p.listed_at, gecko_id: s.p.gecko_id, symbol: s.p.symbol,
-    token_status: 'pre-token', age_days: s.age, implied_value_usd: s.implied,
+    token_status: 'pre-token', age_days: s.age, implied_value_usd: s.ev,
     model: {
-      fit_log: s.fitLog, fitted_multiple: s.fittedMultiple, peer_multiple: round4(s.peerMultiple),
+      fit_log: s.fitLog, gross_value_usd: s.implied, fitted_multiple: s.fittedMultiple, peer_multiple: round4(s.peerMultiple),
       global_multiple: round4(peers.global), peer_count: s.peerCount,
       growth_pct: clamp(finite(s.p.change_7d, 0), BASELINE.growth_floor, BASELINE.growth_cap),
       odds: s.odds, base_rate_pct: s.baseRatePct, opportunity_usd: s.opportunity,
